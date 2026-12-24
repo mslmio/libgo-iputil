@@ -23,14 +23,19 @@ Nothing is materialized. A `0.0.0.0/0` argument calls the function 4.3 billion t
 
 An argument that parses as an address, range or CIDR is that; only an argument that parses as none of them is considered a filename. A file called `8.8.8.8` cannot shadow the address.
 
-`DashStdin` is off unless you set it:
+Three options, all off unless you set them:
 
 ```go
+var skipped iputil.Skipped
 opts := iputil.ListOpts
-opts.DashStdin = true  // with arguments, read standard input only where one is "-"
+opts.DashStdin = true    // with arguments, read standard input only where one is "-"
+opts.LooseLists = true   // in a list, commas and semicolons separate, and quotation marks go
+opts.Skipped = &skipped  // how many entries of a list were no address, and the first of them
 ```
 
 Without `DashStdin`, `tool 1.1.1.1` reads standard input to its end before the argument, so it waits where a CI step leaves that open, and in a shell loop it takes the rest of the loop's input. With it, `cat ips.txt | tool 1.1.1.1 -` is how to ask for both.
+
+`LooseLists` is for the lists people export from a spreadsheet or a log: `"192.0.2.1",example` gives the address, and `192.0.2.1,198.51.100.7` gives two. That second form is otherwise the range between them, so leave the option off where a list holds `start,end` rows. A hyphen writes a range either way.
 
 ## Ranges
 

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"unicode"
 )
 
 // Kind says what one token of input turned out to be.
@@ -22,7 +23,8 @@ const (
 )
 
 // Input is one classified token, with whichever typed field its Kind names
-// already parsed. Text is always the token as written.
+// already parsed. Text is the token as written, less any quotation marks
+// Opts.LooseLists takes off it.
 type Input struct {
 	Text   string
 	Kind   Kind
@@ -52,6 +54,24 @@ type Opts struct {
 	// to end, and in a shell loop takes the rest of the loop's own input.
 	// With no arguments it changes nothing.
 	DashStdin bool
+	// LooseLists reads list files and standard input as people and spreadsheets
+	// write them: a comma or a semicolon separates two tokens as a space does,
+	// and quotation marks around a token are dropped. A "<start>,<end>" row is
+	// then two addresses rather than the range between them, which only the
+	// hyphen still writes. Arguments are read as ever.
+	LooseLists bool
+	// Skipped, where set, is told of what WalkAddrs and CollectAddrs pass over
+	// in list files and standard input. An argument passed over is not counted:
+	// the caller holds those, and can Classify them before it starts.
+	Skipped *Skipped
+}
+
+// Skipped counts the tokens of a list that are no address, range or CIDR: a
+// header, a comment, another column, a mistyped address.
+type Skipped struct {
+	Count int
+	// First is the first of them, for a message that says what they look like.
+	First string
 }
 
 // ListOpts is the usual setting for a command that takes addresses: arguments,
@@ -91,27 +111,33 @@ func Classify(s string) Input {
 // argument that parses as none of them is considered a filename - so a file
 // named "8.8.8.8" in the working directory cannot shadow the address.
 func Scan(args []string, opts Opts, fn func(Input) error) error {
+	return scan(args, opts, fn, fn)
+}
+
+// scan is Scan with the tokens of a list, a file's or stdin's, handed to a
+// function of their own.
+func scan(args []string, opts Opts, onArg, onListed func(Input) error) error {
 	dash := opts.Stdin && opts.DashStdin
 	if opts.Stdin && (!dash || len(args) == 0) {
-		if err := scanStdin(opts, len(args) == 0, fn); err != nil {
+		if err := scanStdin(opts, len(args) == 0, onListed); err != nil {
 			return err
 		}
 	}
 	for _, arg := range args {
 		if dash && arg == "-" {
-			if err := scanStdin(opts, true, fn); err != nil {
+			if err := scanStdin(opts, true, onListed); err != nil {
 				return err
 			}
 			continue
 		}
 		in := Classify(arg)
 		if in.Kind == KindUnknown && opts.Files && FileExists(arg) {
-			if err := scanFile(arg, fn); err != nil {
+			if err := scanFile(arg, opts, onListed); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := fn(in); err != nil {
+		if err := onArg(in); err != nil {
 			return err
 		}
 	}
@@ -123,9 +149,10 @@ func Scan(args []string, opts Opts, fn func(Input) error) error {
 // Nothing is materialized: a /8 argument calls fn 16.7 million times and
 // allocates nothing, so the caller sets the memory bound by deciding what to do
 // with each address. Tokens that parse as nothing are skipped, because a list
-// file with a header line is a normal thing to be handed.
+// file with a header line is a normal thing to be handed. Opts.Skipped says how
+// many were.
 func WalkAddrs(args []string, opts Opts, fn func(netip.Addr) error) error {
-	return Scan(args, opts, func(in Input) error {
+	walk := func(in Input) error {
 		switch in.Kind {
 		case KindAddr:
 			return fn(in.Addr)
@@ -136,6 +163,15 @@ func WalkAddrs(args []string, opts Opts, fn func(netip.Addr) error) error {
 		default:
 			return nil
 		}
+	}
+	return scan(args, opts, walk, func(in Input) error {
+		if opts.Skipped != nil && (in.Kind == KindUnknown || in.Kind == KindASN) {
+			if opts.Skipped.Count == 0 {
+				opts.Skipped.First = in.Text
+			}
+			opts.Skipped.Count++
+		}
+		return walk(in)
 	})
 }
 
@@ -176,26 +212,27 @@ func scanStdin(opts Opts, asked bool, fn func(Input) error) error {
 			return nil
 		}
 		fmt.Fprintln(os.Stderr, "reading input, one per line; end with a blank line")
-		return scanLines(os.Stdin, true, fn)
+		return scanLines(os.Stdin, true, opts.LooseLists, fn)
 	}
-	return scanLines(os.Stdin, false, fn)
+	return scanLines(os.Stdin, false, opts.LooseLists, fn)
 }
 
 // scanFile reads a list file.
-func scanFile(path string, fn func(Input) error) error {
+func scanFile(path string, opts Opts, fn func(Input) error) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return scanLines(f, false, fn)
+	return scanLines(f, false, opts.LooseLists, fn)
 }
 
-// scanLines splits a reader into whitespace-separated tokens.
+// scanLines splits a reader into whitespace-separated tokens, or as
+// Opts.LooseLists says when loose is set.
 //
 // Line-oriented rather than word-oriented so a blank line stays visible, which
 // is the only way an interactive session can say it is finished.
-func scanLines(r io.Reader, stopOnBlank bool, fn func(Input) error) error {
+func scanLines(r io.Reader, stopOnBlank, loose bool, fn func(Input) error) error {
 	sc := bufio.NewScanner(r)
 	// A list line is short, but a file with no newline at all would otherwise
 	// fail on the 64 KB default with "token too long", which reads like
@@ -211,11 +248,32 @@ func scanLines(r io.Reader, stopOnBlank bool, fn func(Input) error) error {
 			}
 			continue
 		}
-		for _, tok := range strings.Fields(line) {
+		toks := strings.Fields(line)
+		if loose {
+			toks = looseFields(line)
+		}
+		for _, tok := range toks {
 			if err := fn(Classify(tok)); err != nil {
 				return err
 			}
 		}
 	}
 	return sc.Err()
+}
+
+// looseFields splits a line as Opts.LooseLists says.
+//
+// The marks come off after the split, so a quoted cell holding two addresses,
+// as a spreadsheet writes one with a comma in it, gives both.
+func looseFields(line string) []string {
+	toks := strings.FieldsFunc(line, func(r rune) bool {
+		return r == ',' || r == ';' || unicode.IsSpace(r)
+	})
+	kept := toks[:0]
+	for _, tok := range toks {
+		if tok = strings.Trim(tok, "\"'\u201c\u201d\u2018\u2019"); tok != "" {
+			kept = append(kept, tok)
+		}
+	}
+	return kept
 }

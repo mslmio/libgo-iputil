@@ -232,6 +232,69 @@ func TestDashStdin(t *testing.T) {
 	}
 }
 
+func TestLooseLists(t *testing.T) {
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{`"203.0.113.7"`, []string{"203.0.113.7"}},
+		{"203.0.113.7,", []string{"203.0.113.7"}},
+		{"203.0.113.7,x", []string{"203.0.113.7"}},
+		{"x;'203.0.113.7';;y", []string{"203.0.113.7"}},
+		{"\u201c203.0.113.7\u201d", []string{"203.0.113.7"}},
+		{"10.0.0.3,10.0.0.9", []string{"10.0.0.3", "10.0.0.9"}},
+		{"\"10.0.0.3, 10.0.0.9\",\"x\"", []string{"10.0.0.3", "10.0.0.9"}},
+		{"10.0.0.3-10.0.0.5", []string{"10.0.0.3", "10.0.0.4", "10.0.0.5"}},
+		{"\"10.0.0.0/31\",2001:db8::1", []string{"10.0.0.0", "10.0.0.1", "2001:db8::1"}},
+		{"\xef\xbb\xbf\"203.0.113.7\"\r\n\"203.0.113.8\"\r\n", []string{"203.0.113.7", "203.0.113.8"}},
+	}
+	for _, c := range cases {
+		t.Run(c.body, func(t *testing.T) {
+			got, err := walk([]string{writeList(t, c.body)}, Opts{Files: true, LooseLists: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAddrs(t, got, c.want)
+		})
+	}
+
+	// Off, a list reads as it always has: a "<start>,<end>" row is a range.
+	got, err := walk([]string{writeList(t, "\"1.1.1.1\" 10.0.0.3,10.0.0.5")}, Opts{Files: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAddrs(t, got, []string{"10.0.0.3", "10.0.0.4", "10.0.0.5"})
+	// On, an argument still does.
+	got, err = walk([]string{"10.0.0.3,10.0.0.5"}, Opts{Files: true, LooseLists: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAddrs(t, got, []string{"10.0.0.3", "10.0.0.4", "10.0.0.5"})
+}
+
+func TestSkipped(t *testing.T) {
+	list := writeList(t, "\"ip_address\",country\n\"203.0.113.7\",\"\",pk\nAS64500\n203.0.113.8\n")
+	for _, c := range []struct {
+		loose bool
+		want  Skipped
+		addrs int
+	}{
+		{true, Skipped{Count: 4, First: "ip_address"}, 2},
+		{false, Skipped{Count: 3, First: `"ip_address",country`}, 1},
+	} {
+		var skipped Skipped
+		// The arguments passed over are the caller's own to know.
+		got, err := walk([]string{"junk", "AS64500", list}, Opts{Files: true, LooseLists: c.loose, Skipped: &skipped})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if skipped != c.want || len(got) != c.addrs {
+			t.Errorf("loose %v: skipped %+v of a list with %d addresses, want %+v and %d",
+				c.loose, skipped, len(got), c.want, c.addrs)
+		}
+	}
+}
+
 func walk(args []string, opts Opts) ([]string, error) {
 	var got []string
 	err := WalkAddrs(args, opts, func(a netip.Addr) error {

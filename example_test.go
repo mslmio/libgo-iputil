@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 
 	"github.com/mslmio/libgo-iputil"
 )
@@ -37,6 +39,38 @@ func ExampleWalkAddrs_stopEarly() {
 	})
 	fmt.Println(n, err == errEnough)
 	// Output: 1000 true
+}
+
+// A list as a spreadsheet exports it, and what was passed over in it.
+func ExampleOpts_looseLists() {
+	dir, err := os.MkdirTemp("", "iputil")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer os.RemoveAll(dir)
+	list := filepath.Join(dir, "visitors.csv")
+	csv := "ip_address,forwarded_for\n\"192.0.2.1\",\"198.51.100.7, 203.0.113.9\"\n"
+	if err := os.WriteFile(list, []byte(csv), 0o600); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	var skipped iputil.Skipped
+	opts := iputil.Opts{Files: true, LooseLists: true, Skipped: &skipped}
+	err = iputil.WalkAddrs([]string{list}, opts, func(addr netip.Addr) error {
+		fmt.Println(addr)
+		return nil
+	})
+	if err != nil {
+		fmt.Println(err)
+	}
+	fmt.Printf("skipped %d, the first: %q\n", skipped.Count, skipped.First)
+	// Output:
+	// 192.0.2.1
+	// 198.51.100.7
+	// 203.0.113.9
+	// skipped 2, the first: "ip_address"
 }
 
 // Scan hands over each token as it was written, what it could not read included.
