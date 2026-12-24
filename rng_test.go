@@ -208,3 +208,35 @@ func TestRangeHoldingNoAddress(t *testing.T) {
 		})
 	}
 }
+
+// Any two addresses of one family make a range whose prefixes cover it exactly: in order, with no gap and
+// no overlap, each masked, from Start to End.
+func FuzzRangePrefixesCover(f *testing.F) {
+	f.Add([]byte{10, 0, 0, 1}, []byte{10, 0, 0, 9})
+	f.Add([]byte{0, 0, 0, 0}, []byte{255, 255, 255, 255})
+	f.Add(make([]byte, 16), []byte("\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfe"))
+	f.Fuzz(func(t *testing.T, a, b []byte) {
+		start, okStart := netip.AddrFromSlice(a)
+		end, okEnd := netip.AddrFromSlice(b)
+		if !okStart || !okEnd {
+			return
+		}
+		r, err := NewRange(start, end)
+		if (err == nil) != (len(a) == len(b)) {
+			t.Fatalf("NewRange(%s, %s): %v", start, end, err)
+		}
+		if err != nil {
+			return
+		}
+		next := r.Start
+		for i, p := range r.Prefixes() {
+			if p != p.Masked() || p.Addr() != next {
+				t.Fatalf("%s: prefix %d is %s, want one starting at %s", r, i, p, next)
+			}
+			next = RangeOf(p).End.Next()
+		}
+		if next != r.End.Next() {
+			t.Fatalf("%s: the prefixes end before %s", r, next)
+		}
+	})
+}
