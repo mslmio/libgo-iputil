@@ -2,6 +2,13 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.2.0 - 2026-12-24
+
+### Features
+
+- Opts.DashStdin: with arguments, read standard input only at a "-" ([`98b5fc1`](https://github.com/mslmio/libgo-iputil/commit/98b5fc11b47f51538189301c2403ce78028ee9d0))
+- Opts.LooseLists reads a list's commas and quotes; Opts.Skipped counts the rest ([`b4fe130`](https://github.com/mslmio/libgo-iputil/commit/b4fe130cefe6235ce2729c82290eb8dc4ba3d99a))
+
 ## 1.1.5 - 2026-11-16
 
 ### Fixes
