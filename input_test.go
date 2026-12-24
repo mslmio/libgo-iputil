@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestClassify(t *testing.T) {
@@ -165,6 +166,95 @@ func TestCollectAddrsLimit(t *testing.T) {
 	if _, err := CollectAddrs([]string{"10.0.0.0/24"}, Opts{}, 10); err == nil {
 		t.Error("expected the limit to be enforced")
 	}
+}
+
+// With arguments, DashStdin leaves standard input alone unless one is "-". A pipe
+// nobody writes to or closes is what a CI step can leave there.
+func TestDashStdinLeavesAnOpenPipeAlone(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	setStdin(t, r)
+
+	done := make(chan []string, 1)
+	go func() {
+		got, _ := walk([]string{"1.1.1.1"}, Opts{Stdin: true, DashStdin: true})
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		assertAddrs(t, got, []string{"1.1.1.1"})
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for standard input nobody asked for")
+	}
+}
+
+func TestDashStdin(t *testing.T) {
+	list := writeList(t, "3.3.3.3\n")
+	cases := []struct {
+		name string
+		args []string
+		opts Opts
+		want []string
+	}{
+		{"no arguments", nil, Opts{DashStdin: true}, []string{"9.9.9.9", "8.8.8.8"}},
+		{"an address", []string{"1.1.1.1"}, Opts{DashStdin: true}, []string{"1.1.1.1"}},
+		{"a file", []string{list}, Opts{DashStdin: true}, []string{"3.3.3.3"}},
+		{"a dash", []string{"-"}, Opts{DashStdin: true}, []string{"9.9.9.9", "8.8.8.8"}},
+		{"in its place", []string{"1.1.1.1", "-", list}, Opts{DashStdin: true},
+			[]string{"1.1.1.1", "9.9.9.9", "8.8.8.8", "3.3.3.3"}},
+		{"twice", []string{"-", "-"}, Opts{DashStdin: true}, []string{"9.9.9.9", "8.8.8.8"}},
+		{"option off", []string{"1.1.1.1"}, Opts{}, []string{"9.9.9.9", "8.8.8.8", "1.1.1.1"}},
+		{"a dash, option off", []string{"-"}, Opts{}, []string{"9.9.9.9", "8.8.8.8"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stdin, err := os.Open(writeList(t, "9.9.9.9\n8.8.8.8\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdin.Close()
+			setStdin(t, stdin)
+			c.opts.Stdin, c.opts.Files = true, true
+			got, err := walk(c.args, c.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAddrs(t, got, c.want)
+		})
+	}
+	// Without Stdin, a "-" is a token like any other.
+	if got, err := walk([]string{"-", "1.1.1.1"}, Opts{DashStdin: true}); err != nil || len(got) != 1 {
+		t.Errorf("Stdin unset: got %v, %v", got, err)
+	}
+}
+
+func walk(args []string, opts Opts) ([]string, error) {
+	var got []string
+	err := WalkAddrs(args, opts, func(a netip.Addr) error {
+		got = append(got, a.String())
+		return nil
+	})
+	return got, err
+}
+
+func writeList(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "list.txt")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func setStdin(t *testing.T, f *os.File) {
+	t.Helper()
+	old := os.Stdin
+	os.Stdin = f
+	t.Cleanup(func() { os.Stdin = old })
 }
 
 func assertAddrs(t *testing.T, got, want []string) {

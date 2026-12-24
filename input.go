@@ -46,6 +46,12 @@ type Opts struct {
 	// line, and prints a prompt saying so. Only for a command whose whole
 	// purpose is to consume a list.
 	Interactive bool
+	// DashStdin makes Stdin wait to be asked once there are arguments: standard
+	// input is then read where one of them is "-", as cat and grep do, and not
+	// at all where none is. Without it `tool 1.1.1.1` waits for a pipe left open
+	// to end, and in a shell loop takes the rest of the loop's own input.
+	// With no arguments it changes nothing.
+	DashStdin bool
 }
 
 // ListOpts is the usual setting for a command that takes addresses: arguments,
@@ -78,18 +84,26 @@ func Classify(s string) Input {
 // hands each to fn already classified.
 //
 // Ordering is deliberate and matches what a pipeline expects: piped input is
-// the bulk of the work and arguments are the additions to it.
+// the bulk of the work and arguments are the additions to it. With
+// Opts.DashStdin the "-" says where in the arguments stdin goes instead.
 //
 // An argument that parses as an address, range or CIDR is that, and only an
 // argument that parses as none of them is considered a filename - so a file
 // named "8.8.8.8" in the working directory cannot shadow the address.
 func Scan(args []string, opts Opts, fn func(Input) error) error {
-	if opts.Stdin {
+	dash := opts.Stdin && opts.DashStdin
+	if opts.Stdin && (!dash || len(args) == 0) {
 		if err := scanStdin(opts, len(args) == 0, fn); err != nil {
 			return err
 		}
 	}
 	for _, arg := range args {
+		if dash && arg == "-" {
+			if err := scanStdin(opts, true, fn); err != nil {
+				return err
+			}
+			continue
+		}
 		in := Classify(arg)
 		if in.Kind == KindUnknown && opts.Files && FileExists(arg) {
 			if err := scanFile(arg, fn); err != nil {
@@ -145,8 +159,9 @@ func CollectAddrs(args []string, opts Opts, limit int) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// scanStdin reads standard input when there is something there to read.
-func scanStdin(opts Opts, noArgs bool, fn func(Input) error) error {
+// scanStdin reads standard input when there is something there to read. asked is
+// whether the command line points at it, having no arguments or a "-".
+func scanStdin(opts Opts, asked bool, fn func(Input) error) error {
 	// A service or a container run without stdin gets /dev/null, a character
 	// device as a terminal is: there is nothing to read, and nobody to prompt.
 	st, err := os.Stdin.Stat()
@@ -157,7 +172,7 @@ func scanStdin(opts Opts, noArgs bool, fn func(Input) error) error {
 	if terminal {
 		// A terminal with arguments already given is someone running a normal
 		// command, not someone about to type a list.
-		if !opts.Interactive || !noArgs {
+		if !opts.Interactive || !asked {
 			return nil
 		}
 		fmt.Fprintln(os.Stderr, "reading input, one per line; end with a blank line")

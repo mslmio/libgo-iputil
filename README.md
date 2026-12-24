@@ -23,6 +23,15 @@ Nothing is materialized. A `0.0.0.0/0` argument calls the function 4.3 billion t
 
 An argument that parses as an address, range or CIDR is that; only an argument that parses as none of them is considered a filename. A file called `8.8.8.8` cannot shadow the address.
 
+`DashStdin` is off unless you set it:
+
+```go
+opts := iputil.ListOpts
+opts.DashStdin = true  // with arguments, read standard input only where one is "-"
+```
+
+Without `DashStdin`, `tool 1.1.1.1` reads standard input to its end before the argument, so it waits where a CI step leaves that open, and in a shell loop it takes the rest of the loop's input. With it, `cat ips.txt | tool 1.1.1.1 -` is how to ask for both.
+
 ## Ranges
 
 ```go
