@@ -49,8 +49,8 @@ type Opts struct {
 	// purpose is to consume a list.
 	Interactive bool
 	// DashStdin makes Stdin wait to be asked once there are arguments: standard
-	// input is then read where one of them is "-", as cat and grep do, and not
-	// at all where none is. Without it `tool 1.1.1.1` waits for a pipe left open
+	// input is then read where one of them is "-", as cat and grep do, a
+	// terminal included, and not at all where none is. Without it `tool 1.1.1.1` waits for a pipe left open
 	// to end, and in a shell loop takes the rest of the loop's own input.
 	// With no arguments it changes nothing.
 	DashStdin bool
@@ -119,7 +119,9 @@ func Scan(args []string, opts Opts, fn func(Input) error) error {
 func scan(args []string, opts Opts, onArg, onListed func(Input) error) error {
 	dash := opts.Stdin && opts.DashStdin
 	if opts.Stdin && (!dash || len(args) == 0) {
-		if err := scanStdin(opts, len(args) == 0, onListed); err != nil {
+		// A terminal with arguments already given is someone running a normal
+		// command, not someone about to type a list.
+		if err := scanStdin(opts, opts.Interactive && len(args) == 0, onListed); err != nil {
 			return err
 		}
 	}
@@ -195,9 +197,9 @@ func CollectAddrs(args []string, opts Opts, limit int) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// scanStdin reads standard input when there is something there to read. asked is
-// whether the command line points at it, having no arguments or a "-".
-func scanStdin(opts Opts, asked bool, fn func(Input) error) error {
+// scanStdin reads standard input when there is something there to read, and a
+// terminal only where the caller says so.
+func scanStdin(opts Opts, readTerminal bool, fn func(Input) error) error {
 	// A service or a container run without stdin gets /dev/null, a character
 	// device as a terminal is: there is nothing to read, and nobody to prompt.
 	st, err := os.Stdin.Stat()
@@ -206,9 +208,7 @@ func scanStdin(opts Opts, asked bool, fn func(Input) error) error {
 	}
 	terminal := st.Mode()&os.ModeCharDevice != 0
 	if terminal {
-		// A terminal with arguments already given is someone running a normal
-		// command, not someone about to type a list.
-		if !opts.Interactive || !asked {
+		if !readTerminal {
 			return nil
 		}
 		fmt.Fprintln(os.Stderr, "reading input, one per line; end with a blank line")
